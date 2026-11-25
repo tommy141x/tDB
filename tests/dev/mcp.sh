@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Call a tool on the local dolu_fivem_mcp endpoint.
 #   .dev/mcp.sh <tool> '<json args>'
-# Claude Code has not connected this server this session (it was refused at
-# startup, before FXServer was up), so this talks to it directly.
+# Talks to the endpoint directly, which is what you want when the editor's own
+# MCP client refused the server at startup (it is started before FXServer is up)
+# and will not retry until the editor restarts.
 set -euo pipefail
 tool="$1"
 args="${2:-{\}}"
