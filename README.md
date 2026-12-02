@@ -74,6 +74,12 @@ bun run docs:check    # validate docs/content
 bun run verify        # lint, test, docs
 ```
 
+To run the clone in a server, link it into the resources folder with a junction
+or symlink to the tDB folder itself, and start FXServer with
+`NODE_OPTIONS=--preserve-symlinks`. Without that flag Node resolves the link to its
+real path, which is outside the resource, and FiveM's sandbox denies tDB's own
+`require`s.
+
 ## Credits and licence
 
 Bundles the Windows and Linux AMD64 [PocketBase](https://github.com/pocketbase/pocketbase/releases)
