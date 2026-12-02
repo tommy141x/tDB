@@ -8,8 +8,17 @@
  * `require` shim in particular) that would leak between suites in one.
  */
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+
+// 11 of the 20 suites start a real PocketBase. Without the binary they each fail on
+// their own and the run reads as "9/20 suites passed", which looks like broken code
+// rather than a checkout (a fresh clone, a worktree) that never fetched it.
+const PB = join(import.meta.dir, "..", ".runtime", process.platform === "win32" ? "pocketbase-win.exe" : "pocketbase-linux");
+if (!existsSync(PB)) {
+  console.error(`${PB} is missing -- run \`bun run runtime\` first (pinned version, checksum-verified).`);
+  process.exit(1);
+}
 import { settlePocketBase } from "./settle-pocketbase.ts";
 
 const DIR = join(import.meta.dir, "..", "tests", "dev");
