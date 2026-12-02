@@ -22,8 +22,8 @@
     "check:fix": "biome check --write ."
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.14",
-    "@types/adm-zip": "^0.5.8",
+    "@biomejs/biome": "^2.6.9",
+    "@types/adm-zip": "^0.6.0",
     "adm-zip": "^0.6.1"
   },
   "engines": {
