@@ -167,6 +167,30 @@ async function main() {
       JSON.stringify(r.json)
     );
 
+    // The shape pb-adopt leaves: TEXT id with a random default, and a trigger
+    // that swaps it for MAX(id) + 1. Copied rows with a gap make rowid and id
+    // disagree, which is what a real adopted table looks like.
+    await execute(
+      "CREATE TABLE adopted (id TEXT PRIMARY KEY DEFAULT ('r'||lower(hex(randomblob(7)))) NOT NULL, name TEXT)"
+    );
+    await execute(
+      "CREATE TRIGGER adopted_tdb_numeric_id AFTER INSERT ON adopted FOR EACH ROW WHEN NEW.id GLOB 'r[0-9a-f]*' BEGIN " +
+        "UPDATE adopted SET id = CAST((SELECT IFNULL(MAX(CAST(id AS INTEGER)), 0) + 1 FROM adopted WHERE id GLOB '[0-9]*') AS TEXT) WHERE rowid = NEW.rowid; END"
+    );
+    await execute("INSERT INTO adopted (id, name) VALUES ('40', 'copied')");
+    r = await execute("INSERT INTO adopted (name) VALUES ({:p0})", { p0: "fresh" });
+    ok(
+      r.json && r.json.insertId === 41,
+      "insertId on an adopted numeric table is the trigger's id, not the rowid",
+      JSON.stringify(r.json)
+    );
+    r = await execute("INSERT INTO `adopted` (name) VALUES ({:p0}), ({:p1})", { p0: "a", p1: "b" });
+    ok(
+      r.json && r.json.insertId === 43,
+      "and a multi-row insert reports the last row's id",
+      JSON.stringify(r.json)
+    );
+
     r = await execute("UPDATE players SET money = money + 100 WHERE money IS NOT NULL");
     ok(r.json && r.json.affectedRows === 1, "UPDATE reports rows changed", JSON.stringify(r.json));
 
