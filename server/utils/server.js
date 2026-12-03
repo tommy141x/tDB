@@ -1295,6 +1295,22 @@ let outputCursor = 0;
 let outputTimer = null;
 let pocketbaseExited = false;
 
+// An exit nobody asked for used to be final: tDB logged the code and every
+// export failed until someone restarted the resource. On 2026-12-03 PocketBase
+// died with 0xC0000005 at 02:50 on the test server and stayed down for eight
+// hours, with tCAD's SQL backend dead behind it. Now it is brought back on the
+// same port (the router mount and the in-process client both point there), with
+// a growing delay so a binary that dies on start does not spin.
+const RESPAWN_DELAYS_MS = [1000, 5000, 15000, 30000, 60000];
+// Up this long and the next exit counts as a fresh failure, not a repeat.
+const RESPAWN_STABLE_MS = 5 * 60 * 1000;
+let serveArgs = null;
+let servedSince = 0;
+let respawnAttempt = 0;
+let respawnTimer = null;
+let downSince = 0;
+let stopRequested = false;
+
 /**
  * One line of PocketBase's stdout.
  *
@@ -1358,11 +1374,96 @@ function handlePocketBaseExit(code) {
   // Cleared here as well as in stopPocketBase, for the case where PocketBase
   // exits on its own - otherwise the next start probes a dead pid.
   pidGuard.clear(resourcePath);
+  pocketbasePid = 0;
   if (code !== 0 && code !== null) {
     logger.error(`PocketBase exited with code ${code}`);
   } else {
     logger.info("PocketBase stopped");
   }
+  if (!stopRequested && serveArgs) scheduleRespawn(code);
+}
+
+function scheduleRespawn(code) {
+  if (Date.now() - servedSince >= RESPAWN_STABLE_MS) respawnAttempt = 0;
+  const delay = RESPAWN_DELAYS_MS[Math.min(respawnAttempt, RESPAWN_DELAYS_MS.length - 1)];
+  respawnAttempt++;
+  if (!downSince) downSince = Date.now();
+  logger.warn(
+    `PocketBase is down - restarting it in ${delay / 1000}s (attempt ${respawnAttempt}). ` +
+      "Database calls fail until it is back."
+  );
+  emit("tdb:pocketbaseDown", { code, attempt: respawnAttempt, retryInMs: delay });
+  respawnTimer = setTimeout(respawnPocketBase, delay);
+}
+
+async function respawnPocketBase() {
+  respawnTimer = null;
+  if (stopRequested) return;
+
+  let spawner;
+  try {
+    spawner = spawnBroker("SpawnServe");
+    // SpawnServe is idempotent per key and would hand back the dead entry.
+    spawner.SpawnUnserve(POCKETBASE_KEY);
+  } catch (err) {
+    logger.error(`Could not reach tLib to restart PocketBase: ${err.message}`);
+    scheduleRespawn(null);
+    return;
+  }
+
+  outputCursor = 0;
+  pocketbaseExited = false;
+  const held = [];
+  let served;
+  try {
+    served = JSON.parse(
+      spawner.SpawnServe(
+        JSON.stringify({
+          key: POCKETBASE_KEY,
+          program: POCKETBASE_PROGRAM,
+          args: serveArgs,
+          cwd: POCKETBASE_CWD,
+        })
+      )
+    );
+  } catch (err) {
+    served = { error: err.message };
+  }
+
+  const outcome = served?.pid
+    ? await confirmBind(spawner, config.Port, held)
+    : { ok: false, detail: served?.error || "no pid was returned" };
+  if (stopRequested) return;
+  if (!outcome.ok) {
+    logger.error(`PocketBase restart failed: ${outcome.detail}`);
+    try {
+      spawner.SpawnUnserve(POCKETBASE_KEY);
+    } catch {}
+    pocketbaseExited = true;
+    scheduleRespawn(null);
+    return;
+  }
+
+  pocketbasePid = served.pid;
+  servedSince = Date.now();
+  pidGuard.write(resourcePath, pocketbasePid, getPocketBasePath(), config.Port, logger);
+  startOutputPump(spawner, held);
+
+  const downMs = Date.now() - downSince;
+  logger.info(
+    `PocketBase is back (pid ${pocketbasePid}, port ${config.Port}) after ` +
+      `${Math.round(downMs / 1000)}s and ${respawnAttempt} attempt(s)`
+  );
+  emit("tdb:pocketbaseUp", {
+    pid: pocketbasePid,
+    port: config.Port,
+    attempts: respawnAttempt,
+    downMs,
+  });
+  downSince = 0;
+  // The session may have expired while it was down; rebuild it without
+  // re-registering the adapters.
+  emit("pocketbase:server:reauth", {});
 }
 
 // tDB's own stop, not tLib's.
@@ -1375,6 +1476,11 @@ function handlePocketBaseExit(code) {
 // only stops tDB talking to it.
 on("onResourceStop", (stopped) => {
   if (stopped !== resourceName) return;
+  stopRequested = true;
+  if (respawnTimer) {
+    clearTimeout(respawnTimer);
+    respawnTimer = null;
+  }
   if (outputTimer) {
     clearTimeout(outputTimer);
     outputTimer = null;
@@ -1645,6 +1751,8 @@ async function startPocketBase() {
     pidGuard.write(resourcePath, pocketbasePid, pbPath, config.Port, logger);
   }
 
+  serveArgs = buildArgs();
+  servedSince = Date.now();
   startOutputPump(spawner, heldStdout);
 
   setTimeout(async () => {
@@ -1783,6 +1891,12 @@ async function stopPocketBase() {
   // from the instance's settings, which blanked the S3 secret
   // (PocketBase never returns those) and replayed a boot-time snapshot over any
   // edit since. Settings travel one way now - see reconcileSettings().
+
+  stopRequested = true;
+  if (respawnTimer) {
+    clearTimeout(respawnTimer);
+    respawnTimer = null;
+  }
 
   if (!pocketbasePid || pocketbaseExited) return;
 
