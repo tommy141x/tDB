@@ -366,8 +366,13 @@
   const repairAdopted = async () => {
     let sources = null;
     try {
+      // Its own adapter, without wrapAsync: this runs before readiness on
+      // purpose, and the shared one refuses every call until then.
+      const direct = new OxMySQLAdapter(pb, (fn) => fn, clientLogger);
       const deps = {
         ...adoptDeps(),
+        query: (sql, params) => direct.handle("query", [sql, params || []]),
+        exec: (sql, params) => direct.handle("update", [sql, params || []]),
         batch: (statements) =>
           pb.send("/api/tdb/batch", {
             method: "POST",
