@@ -826,6 +826,14 @@
   on("onResourceStop", (stoppedResource) => {
     if (stoppedResource !== resourceName) return;
 
+    // Every Lua and JS runtime caches export functions under the name they were
+    // called by (`exports.oxmysql`) and drops that cache only on
+    // onServerResourceStop for that name (citizen scheduler.lua:657, v8
+    // main.js:571). Our stop event says "tDB", so without this every consumer
+    // kept calling dead function refs after a tDB restart ("Execution of
+    // function reference in script host failed") until it was restarted too.
+    emit("onServerResourceStop", "oxmysql");
+
     if (authManager) {
       authManager.stop();
     }
