@@ -294,21 +294,34 @@ jobs:
           # The guard reads its script, its list, and the pages the list names; nothing else.
           # The list is tWeb's data, so a page path is taken only if it is a plain file under src/.
           if [ -f scripts/check-approved-lines.ts ]; then
-            bun -e '
+            # From an empty directory with an empty environment: run inside tWeb, bun would load
+            # tWeb's bunfig.toml, and a preload there is tWeb code in the job holding the token.
+            TWEB="$PWD"
+            (cd "$(mktemp -d)" && env -i PATH="$PATH" HOME="$(mktemp -d)" bun -e '
               const [root, out] = process.argv.slice(1);
-              const { copyFileSync, lstatSync, mkdirSync, readFileSync } = require("node:fs");
-              const { dirname, join } = require("node:path");
-              const list = JSON.parse(readFileSync(join(root, "scripts/approved-lines.json"), "utf8"));
+              const { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync } = require("node:fs");
+              const { dirname, join, sep } = require("node:path");
+              // Real path inside the real tWeb root, and a plain file at the end: a symlinked
+              // file or parent directory resolves outside and is skipped.
+              const realRoot = realpathSync(root);
+              const inside = (f) => {
+                try {
+                  const rp = realpathSync(join(root, f));
+                  return rp.startsWith(realRoot + sep) && lstatSync(join(root, f)).isFile() ? rp : null;
+                } catch { return null; }
+              };
+              const listPath = inside("scripts/approved-lines.json");
+              if (!listPath) process.exit(0);
+              const list = JSON.parse(readFileSync(listPath, "utf8"));
               const ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-/";
               const pages = Object.keys(list).filter((f) => f.startsWith("src/") && [...f].every((c) => ok.includes(c)) && !f.split("/").includes(".."));
               for (const f of ["scripts/check-approved-lines.ts", "scripts/approved-lines.json", ...pages]) {
-                let st;
-                try { st = lstatSync(join(root, f)); } catch { continue; }
-                if (!st.isFile()) continue;
+                const rp = inside(f);
+                if (!rp) continue;
                 mkdirSync(dirname(join(out, f)), { recursive: true });
-                copyFileSync(join(root, f), join(out, f));
+                copyFileSync(rp, join(out, f));
               }
-            ' "$PWD" "$GUARD/tree"
+            ' "$TWEB" "$GUARD/tree")
             (cd "$GUARD/tree" && find src -type f -print0 2>/dev/null) | xargs -0 -r git diff --cached --unified=0 -- >"$GUARD/sync.diff" || true
           fi
 
