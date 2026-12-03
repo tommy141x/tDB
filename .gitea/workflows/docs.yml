@@ -17,6 +17,9 @@ env:
 
 jobs:
   sync-docs:
+    # The push job applies this run's patch to the exact tWeb commit it was made against.
+    outputs:
+      base: ${{ steps.stage.outputs.base }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tDB (source)
@@ -255,31 +258,22 @@ jobs:
           cp "$SRC" "$DEST"
           echo "Synced product page -> src/content/software/$PRODUCT_SLUG.mdx"
 
-      # tWeb's guard against a sync dropping text Tommy approved. It fails here, before the
-      # push, instead of in tWeb's deploy. Skipped until the script exists on tWeb main.
-      # Run on a throwaway copy: the script comes from tWeb, and the real tWeb/.git is what the
-      # push step later uses with the token, so the script must not be able to plant hooks in it.
-      - name: Check approved lines survived the sync
-        run: |
-          [ -f tWeb/scripts/check-approved-lines.ts ] || exit 0
-          CHECK="$(mktemp -d)"
-          cp -a tWeb/. "$CHECK/"
-          bun "$CHECK/scripts/check-approved-lines.ts"
-
-      - name: Commit + push to tWeb
+      # tWeb's approved-lines guard is tWeb's code, so it does not run here: this job holds
+      # TWEB_SYNC_TOKEN to read tWeb. The sync is staged as a patch plus the few files the guard
+      # reads, and the guard runs in a job with no secrets; the push runs in a third job on a
+      # fresh checkout that runs no tWeb code at all.
+      - name: Stage the sync for the guard and push jobs
+        id: stage
         env:
           PRODUCT_SLUG: tdb
           SHA: ${{ github.sha }}
           ACTOR: ${{ github.actor }}
-          TOKEN: ${{ secrets.TWEB_SYNC_TOKEN }}
         run: |
           set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/.docs-sync-out"
+          mkdir -p "$OUT/guard"
           cd tWeb
-          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
-          # Nothing the guard step ran may execute here with the token in the environment.
-          SAFE="-c core.hooksPath=/dev/null -c core.fsmonitor=false"
-          git config user.name "Gitea Actions Bot"
-          git config user.email "actions@gitea.local"
+          echo "base=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
 
           git add "src/content/docs/$SLUG/" "public/assets/$SLUG/" ".docs-sync/$SLUG-media.txt"
           git add "src/content/docs-provenance/$SLUG.json"
@@ -290,28 +284,105 @@ jobs:
             git add "src/content/software/$PRODUCT_SLUG.mdx"
           fi
 
-          if git diff --staged --quiet; then
-            echo "No documentation changes to sync."
-          else
-            git $SAFE commit -m "docs($SLUG): sync from source ($ACTOR@${SHA:0:7})"
+          git diff --cached --binary >"$OUT/tweb.patch"
+          echo "docs($SLUG): sync from source ($ACTOR@${SHA:0:7})" >"$OUT/message.txt"
 
-            # RETRY, BECAUSE SIBLING SYNCS RACE. Every resource pushes its docs
-            # into the same tWeb repo, and a bare `git push` loses whenever two
-            # land together. Measured 2026-10-20: tUnit pushed at 22:43:01,
-            # tAFK's run started at :11 against that base, tDetector pushed at
-            # :20, and tAFK's push was rejected at :22. Its docs were silently
-            # dropped -- the only trace was a red run in tAFK, which nobody
-            # watches, while tWeb looked fine and served a stale page.
-            #
-            # Rebase rather than merge: these commits only ever touch this
-            # resource's own directories, so a conflict here is not a real
-            # conflict, and a merge commit per collision would be noise.
-            for attempt in 1 2 3 4 5; do
-              if git $SAFE -c http.extraheader="$AUTH" push; then exit 0; fi
-              echo "push rejected (attempt $attempt) -- rebasing onto the winner and retrying"
-              git $SAFE -c http.extraheader="$AUTH" pull --rebase --quiet || exit 1
-              sleep $((attempt * 3))
-            done
-            echo "::error::Could not push docs after 5 attempts."
-            exit 1
+          # The guard reads its script, its list, and the pages the list names; nothing else.
+          if [ -f scripts/check-approved-lines.ts ]; then
+            bun -e '
+              const [root, out] = process.argv.slice(1);
+              const { cpSync, existsSync, mkdirSync } = require("node:fs");
+              const { dirname, join } = require("node:path");
+              const list = require(join(root, "scripts/approved-lines.json"));
+              for (const f of ["scripts/check-approved-lines.ts", "scripts/approved-lines.json", ...Object.keys(list)]) {
+                if (!existsSync(join(root, f))) continue;
+                mkdirSync(dirname(join(out, f)), { recursive: true });
+                cpSync(join(root, f), join(out, f));
+              }
+            ' "$PWD" "$OUT/guard"
+            (cd "$OUT/guard" && find src -type f -print0 2>/dev/null) | xargs -0 -r git diff --cached --unified=0 -- >"$OUT/guard.diff" || true
           fi
+
+      - name: Upload the staged sync
+        uses: https://github.com/actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: docs-sync
+          path: .docs-sync-out
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  guard:
+    needs: sync-docs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the staged sync
+        uses: https://github.com/actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: docs-sync
+          path: docs-sync
+
+      - name: Set up bun
+        uses: https://github.com/oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      # tWeb's guard against a sync dropping text Tommy approved. No secrets in this job, no
+      # checkout, and its only output is pass or fail. Skipped until the script is on tWeb main.
+      - name: Check approved lines survived the sync
+        run: |
+          [ -f docs-sync/guard/scripts/check-approved-lines.ts ] || { echo "tWeb has no approved-lines guard yet."; exit 0; }
+          bun docs-sync/guard/scripts/check-approved-lines.ts || { cat docs-sync/guard.diff 2>/dev/null; exit 1; }
+
+  push:
+    needs: [sync-docs, guard]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the staged sync
+        uses: https://github.com/actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: docs-sync
+          path: docs-sync
+
+      - name: Checkout tWeb (fresh, at the commit the patch was made against)
+        uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: TIMMYG-Studios/tWeb
+          token: ${{ secrets.TWEB_SYNC_TOKEN }}
+          ref: ${{ needs.sync-docs.outputs.base }}
+          path: tWeb
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Commit + push to tWeb
+        env:
+          TOKEN: ${{ secrets.TWEB_SYNC_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ ! -s docs-sync/tweb.patch ]; then
+            echo "No documentation changes to sync."
+            exit 0
+          fi
+          cd tWeb
+          git config user.name "Gitea Actions Bot"
+          git config user.email "actions@gitea.local"
+          git apply --index --binary ../docs-sync/tweb.patch
+          git commit -q -F ../docs-sync/message.txt
+
+          # The token reaches git through the environment, never argv, so no process
+          # listing shows it.
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0
+
+          # RETRY, BECAUSE SIBLING SYNCS RACE: every resource pushes into the same tWeb repo,
+          # and a bare push loses whenever two land together (measured 2026-10-20: tAFK's
+          # docs were silently dropped). Rebase rather than merge: each sibling's commit
+          # touches only its own directories.
+          for attempt in 1 2 3 4 5; do
+            if git push --no-verify origin HEAD:main; then exit 0; fi
+            echo "push rejected (attempt $attempt) -- rebasing onto the winner and retrying"
+            git pull --rebase --quiet origin main || exit 1
+            sleep $((attempt * 3))
+          done
+          echo "::error::Could not push docs after 5 attempts."
+          exit 1
