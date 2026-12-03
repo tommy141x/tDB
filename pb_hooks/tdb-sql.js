@@ -288,14 +288,47 @@ function selectRows(db, sql, params) {
   return { columns: names, rows: rows };
 }
 
+// The table an INSERT or REPLACE writes to, or null.
+function insertTarget(sql) {
+  const match = String(sql).match(
+    /^\s*(?:INSERT|REPLACE)\s+(?:OR\s+[a-zA-Z]+\s+)?INTO\s+(?:`([^`]+)`|"([^"]+)"|\[([^\]]+)\]|([\w$]+))/i
+  );
+  return match ? match[1] || match[2] || match[3] || match[4] : null;
+}
+
+// lastInsertId() is the SQLite rowid. On a table pb-adopt gave a numeric id,
+// the AFTER INSERT trigger then sets id = MAX(id) + 1, and the two drift apart
+// as soon as the copied rows had gaps. Measured on a live adopted `characters`:
+// rowid 15 held id "49", so every caller that read its new row back by the
+// returned id got nothing or someone else's row.
+function adoptedNumericId(db, table, rowid) {
+  const holder = new DynamicModel({ id: "" });
+  try {
+    db.newQuery(
+      "SELECT id FROM " +
+        quoteIdent(table) +
+        " WHERE rowid = {:rowid} AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = {:trigger})"
+    )
+      .bind({ rowid: rowid, trigger: table + "_tdb_numeric_id" })
+      .one(holder);
+  } catch (_) {
+    return null;
+  }
+  const id = Number(JSON.parse(JSON.stringify(holder)).id);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
 // Run a statement for its effect, reporting the counters oxmysql callers expect.
 function executeStatement(db, sql, params) {
-  const result = bindTo(db.newQuery(stripTrailingSemicolon(sql)), params).execute();
+  const statement = stripTrailingSemicolon(sql);
+  const result = bindTo(db.newQuery(statement), params).execute();
+  const affectedRows = Number(result.rowsAffected());
+  let insertId = Number(result.lastInsertId());
 
-  return {
-    affectedRows: Number(result.rowsAffected()),
-    insertId: Number(result.lastInsertId()),
-  };
+  const table = affectedRows > 0 && insertId > 0 ? insertTarget(statement) : null;
+  if (table) insertId = adoptedNumericId(db, table, insertId) ?? insertId;
+
+  return { affectedRows: affectedRows, insertId: insertId };
 }
 
 // Candidate conflict targets: SQLite's `ON CONFLICT (...) DO UPDATE` needs one
