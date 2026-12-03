@@ -20,6 +20,7 @@ jobs:
     # The push job applies this run's patch to the exact tWeb commit it was made against.
     outputs:
       base: ${{ steps.stage.outputs.base }}
+      payload: ${{ steps.stage.outputs.payload }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tDB (source)
@@ -259,9 +260,10 @@ jobs:
           echo "Synced product page -> src/content/software/$PRODUCT_SLUG.mdx"
 
       # tWeb's approved-lines guard is tWeb's code, so it does not run here: this job holds
-      # TWEB_SYNC_TOKEN to read tWeb. The sync is staged as a patch plus the few files the guard
-      # reads, and the guard runs in a job with no secrets; the push runs in a third job on a
-      # fresh checkout that runs no tWeb code at all.
+      # TWEB_SYNC_TOKEN to read tWeb. The sync is staged as two artifacts: the patch the push job
+      # applies, and the few files the guard reads. The guard runs in a job with no secrets and
+      # never sees the patch artifact; the push job checks the patch against this job's hash, then
+      # applies it on a fresh checkout and runs no tWeb code at all.
       - name: Stage the sync for the guard and push jobs
         id: stage
         env:
@@ -270,8 +272,9 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
-          OUT="$GITHUB_WORKSPACE/.docs-sync-out"
-          mkdir -p "$OUT/guard"
+          PUSH="$GITHUB_WORKSPACE/.docs-sync-push"
+          GUARD="$GITHUB_WORKSPACE/.docs-sync-guard"
+          mkdir -p "$PUSH" "$GUARD/tree"
           cd tWeb
           echo "base=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
 
@@ -284,65 +287,90 @@ jobs:
             git add "src/content/software/$PRODUCT_SLUG.mdx"
           fi
 
-          git diff --cached --binary >"$OUT/tweb.patch"
-          echo "docs($SLUG): sync from source ($ACTOR@${SHA:0:7})" >"$OUT/message.txt"
+          git diff --cached --binary >"$PUSH/tweb.patch"
+          echo "docs($SLUG): sync from source ($ACTOR@${SHA:0:7})" >"$PUSH/message.txt"
+          echo "payload=$(cd "$PUSH" && sha256sum tweb.patch message.txt | sha256sum | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
 
           # The guard reads its script, its list, and the pages the list names; nothing else.
+          # The list is tWeb's data, so a page path is taken only if it is a plain file under src/.
           if [ -f scripts/check-approved-lines.ts ]; then
             bun -e '
               const [root, out] = process.argv.slice(1);
-              const { cpSync, existsSync, mkdirSync } = require("node:fs");
+              const { copyFileSync, lstatSync, mkdirSync, readFileSync } = require("node:fs");
               const { dirname, join } = require("node:path");
-              const list = require(join(root, "scripts/approved-lines.json"));
-              for (const f of ["scripts/check-approved-lines.ts", "scripts/approved-lines.json", ...Object.keys(list)]) {
-                if (!existsSync(join(root, f))) continue;
+              const list = JSON.parse(readFileSync(join(root, "scripts/approved-lines.json"), "utf8"));
+              const ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-/";
+              const pages = Object.keys(list).filter((f) => f.startsWith("src/") && [...f].every((c) => ok.includes(c)) && !f.split("/").includes(".."));
+              for (const f of ["scripts/check-approved-lines.ts", "scripts/approved-lines.json", ...pages]) {
+                let st;
+                try { st = lstatSync(join(root, f)); } catch { continue; }
+                if (!st.isFile()) continue;
                 mkdirSync(dirname(join(out, f)), { recursive: true });
-                cpSync(join(root, f), join(out, f));
+                copyFileSync(join(root, f), join(out, f));
               }
-            ' "$PWD" "$OUT/guard"
-            (cd "$OUT/guard" && find src -type f -print0 2>/dev/null) | xargs -0 -r git diff --cached --unified=0 -- >"$OUT/guard.diff" || true
+            ' "$PWD" "$GUARD/tree"
+            (cd "$GUARD/tree" && find src -type f -print0 2>/dev/null) | xargs -0 -r git diff --cached --unified=0 -- >"$GUARD/sync.diff" || true
           fi
 
-      - name: Upload the staged sync
+      - name: Upload the patch for the push job
         uses: https://github.com/actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: docs-sync
-          path: .docs-sync-out
+          name: docs-sync-push
+          path: .docs-sync-push
           include-hidden-files: true
           if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload the guard's inputs
+        uses: https://github.com/actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: docs-sync-guard
+          path: .docs-sync-guard
+          include-hidden-files: true
+          if-no-files-found: ignore
           retention-days: 1
 
   guard:
     needs: sync-docs
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
-      - name: Download the staged sync
+      - name: Download the guard's inputs
         uses: https://github.com/actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: docs-sync
-          path: docs-sync
+          name: docs-sync-guard
+          path: guard
 
       - name: Set up bun
         uses: https://github.com/oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
 
-      # tWeb's guard against a sync dropping text Tommy approved. No secrets in this job, no
-      # checkout, and its only output is pass or fail. Skipped until the script is on tWeb main.
+      # tWeb's guard against a sync dropping text Tommy approved. No secrets, no checkout, no
+      # runner tokens or step files in its environment; its only output is pass or fail.
+      # Skipped until the script is on tWeb main.
       - name: Check approved lines survived the sync
         run: |
-          [ -f docs-sync/guard/scripts/check-approved-lines.ts ] || { echo "tWeb has no approved-lines guard yet."; exit 0; }
-          bun docs-sync/guard/scripts/check-approved-lines.ts || { cat docs-sync/guard.diff 2>/dev/null; exit 1; }
+          [ -f guard/tree/scripts/check-approved-lines.ts ] || { echo "tWeb has no approved-lines guard yet."; exit 0; }
+          env -i PATH="$PATH" HOME="$(mktemp -d)" bun guard/tree/scripts/check-approved-lines.ts             || { cat guard/sync.diff 2>/dev/null; exit 1; }
 
   push:
     needs: [sync-docs, guard]
     runs-on: ubuntu-latest
     steps:
-      - name: Download the staged sync
+      - name: Download the patch
         uses: https://github.com/actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: docs-sync
+          name: docs-sync-push
           path: docs-sync
+
+      - name: The patch is the one the sync job made
+        env:
+          EXPECTED: ${{ needs.sync-docs.outputs.payload }}
+        run: |
+          set -euo pipefail
+          actual=$(cd docs-sync && sha256sum tweb.patch message.txt | sha256sum | cut -d' ' -f1)
+          [ -n "$EXPECTED" ] && [ "$actual" = "$EXPECTED" ] || { echo "::error::docs-sync payload hash mismatch"; exit 1; }
 
       - name: Checkout tWeb (fresh, at the commit the patch was made against)
         uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
