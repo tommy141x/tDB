@@ -20,13 +20,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tDB (source)
-        uses: https://github.com/actions/checkout@v4
+        uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 1
+          # The job token must not sit in .git/config, where tWeb's guard script could read it.
+          persist-credentials: false
 
       # ubuntu-latest ships node but not bun, and this repo is bun-only.
       - name: Set up bun
-        uses: https://github.com/oven-sh/setup-bun@v2
+        uses: https://github.com/oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
 
@@ -34,12 +36,15 @@ jobs:
         run: bun run docs:check
 
       - name: Checkout tWeb (docs target)
-        uses: https://github.com/actions/checkout@v4
+        uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: TIMMYG-Studios/tWeb
-          token: ${{ secrets.REPO_TOKEN }}
+          # tWeb-only bot token: REPO_TOKEN reaches more repos than this job writes to.
+          token: ${{ secrets.TWEB_SYNC_TOKEN }}
           path: tWeb
           fetch-depth: 1
+          # The approved-lines step runs a script from tWeb; the token reaches only the push step, never .git/config.
+          persist-credentials: false
 
       # This directory is owned entirely by this repo, so it is replaced wholesale.
       # `find | tar` rather than `cp *.mdx`, which silently drops nested folders.
@@ -250,14 +255,29 @@ jobs:
           cp "$SRC" "$DEST"
           echo "Synced product page -> src/content/software/$PRODUCT_SLUG.mdx"
 
+      # tWeb's guard against a sync dropping text Tommy approved. It fails here, before the
+      # push, instead of in tWeb's deploy. Skipped until the script exists on tWeb main.
+      # Run on a throwaway copy: the script comes from tWeb, and the real tWeb/.git is what the
+      # push step later uses with the token, so the script must not be able to plant hooks in it.
+      - name: Check approved lines survived the sync
+        run: |
+          [ -f tWeb/scripts/check-approved-lines.ts ] || exit 0
+          CHECK="$(mktemp -d)"
+          cp -a tWeb/. "$CHECK/"
+          bun "$CHECK/scripts/check-approved-lines.ts"
+
       - name: Commit + push to tWeb
         env:
           PRODUCT_SLUG: tdb
           SHA: ${{ github.sha }}
           ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.TWEB_SYNC_TOKEN }}
         run: |
           set -euo pipefail
           cd tWeb
+          AUTH="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          # Nothing the guard step ran may execute here with the token in the environment.
+          SAFE="-c core.hooksPath=/dev/null -c core.fsmonitor=false"
           git config user.name "Gitea Actions Bot"
           git config user.email "actions@gitea.local"
 
@@ -273,7 +293,7 @@ jobs:
           if git diff --staged --quiet; then
             echo "No documentation changes to sync."
           else
-            git commit -m "docs($SLUG): sync from source ($ACTOR@${SHA:0:7})"
+            git $SAFE commit -m "docs($SLUG): sync from source ($ACTOR@${SHA:0:7})"
 
             # RETRY, BECAUSE SIBLING SYNCS RACE. Every resource pushes its docs
             # into the same tWeb repo, and a bare `git push` loses whenever two
@@ -287,9 +307,9 @@ jobs:
             # resource's own directories, so a conflict here is not a real
             # conflict, and a merge commit per collision would be noise.
             for attempt in 1 2 3 4 5; do
-              if git push; then exit 0; fi
+              if git $SAFE -c http.extraheader="$AUTH" push; then exit 0; fi
               echo "push rejected (attempt $attempt) -- rebasing onto the winner and retrying"
-              git pull --rebase --quiet || exit 1
+              git $SAFE -c http.extraheader="$AUTH" pull --rebase --quiet || exit 1
               sleep $((attempt * 3))
             done
             echo "::error::Could not push docs after 5 attempts."
