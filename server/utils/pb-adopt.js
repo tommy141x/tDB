@@ -52,26 +52,28 @@ module.exports = (() => {
   )`;
 
   // Added after the registry shipped, so an existing install has the table
-  // without it. SQLite has no ADD COLUMN IF NOT EXISTS, and the error for a
-  // duplicate column is not distinguishable from a real failure by anything
-  // except its text, so the caller swallows only that one.
+  // without them. SQLite has no ADD COLUMN IF NOT EXISTS, so the columns are
+  // read first: trying the ALTER and swallowing "duplicate column" still had
+  // the exec layer print it as a red error on every boot.
   //
   // `repaired` marks a table repair() has checked. A row from before it existed
   // reads 0, which is exactly the set adopted by v1.0 or earlier.
   const REGISTRY_MIGRATIONS = [
-    `ALTER TABLE ${REGISTRY} ADD COLUMN source_columns TEXT`,
-    `ALTER TABLE ${REGISTRY} ADD COLUMN repaired INT NOT NULL DEFAULT 0`,
+    ["source_columns", `ALTER TABLE ${REGISTRY} ADD COLUMN source_columns TEXT`],
+    ["repaired", `ALTER TABLE ${REGISTRY} ADD COLUMN repaired INT NOT NULL DEFAULT 0`],
   ];
 
-  async function prepareRegistry(exec, logger) {
+  async function prepareRegistry({ exec, query, logger = console }) {
     await exec(REGISTRY_DDL);
-    for (const migration of REGISTRY_MIGRATIONS) {
+    const have = new Set(
+      (await query("SELECT name FROM pragma_table_info(?)", [REGISTRY])).map((row) => row.name)
+    );
+    for (const [column, migration] of REGISTRY_MIGRATIONS) {
+      if (have.has(column)) continue;
       try {
         await exec(migration);
       } catch (error) {
-        if (!/duplicate column/i.test(error.message || "")) {
-          logger.warn(`Could not migrate the adoption registry: ${error.message}`);
-        }
+        logger.warn(`Could not migrate the adoption registry: ${error.message}`);
       }
     }
   }
@@ -622,7 +624,7 @@ module.exports = (() => {
     // EXECUTE or BEGIN in trigger body".
     const deferredRaw = [];
 
-    await prepareRegistry(exec, logger);
+    await prepareRegistry({ exec, query, logger });
 
     // Every existing trigger comes off first and goes back on at the end.
     // A trigger lives in the schema, not in the table it writes to, so
@@ -918,7 +920,7 @@ module.exports = (() => {
       REGISTRY,
     ]);
     if (!exists.length) return { checked: [], plans: [], noSource: [] };
-    await prepareRegistry(deps.exec, deps.logger);
+    await prepareRegistry(deps);
 
     const pending = await query(
       `SELECT table_name, id_strategy FROM ${quote(REGISTRY)} WHERE repaired = 0 ORDER BY table_name`
