@@ -1,6 +1,6 @@
 // The client half: owns the PocketBase SDK instance, the adapters behind the
 // exports, and the superuser session.
-(function () {
+(() => {
   const fs = require("fs");
   const path = require("path");
   const PocketBase = require("./server/vendor/pocketbase.cjs.js");
@@ -15,6 +15,7 @@
   const httpTransport = require("./server/utils/http-transport.js");
   const sqlImport = require("./server/utils/sql-import.js");
   const pbAdopt = require("./server/utils/pb-adopt.js");
+  const adoptSources = require("./server/utils/adopt-sources.js");
   const { describeRouteError } = require("./server/utils/route-error.js");
 
   const ExportRouter = require("./server/utils/export-router.js");
@@ -257,6 +258,10 @@
     // finds the schema already there and never races its own tables.
     if (isAuthenticated) await runSqlImports();
 
+    // Before readiness too: a table an older tDB adopted is rebuilt here, and a
+    // resource must neither read its ids as strings nor write into it mid-rebuild.
+    if (isAuthenticated) await repairAdopted();
+
     notifyReady();
 
     // After readiness on purpose: adoption walks the whole schema, so a first run
@@ -350,6 +355,73 @@
     },
     logger: clientLogger,
   });
+
+  // Brings tables adopted by v1.0 or earlier up to what adoption does now (see
+  // pb-adopt's repair section). Runs once per table: a checked table is marked
+  // in the registry, so a steady-state boot is one registry read. The plan is
+  // logged before anything changes, and a PocketBase backup is taken first; if
+  // that fails nothing is touched and the next boot tries again. Through
+  // PocketBase's own connection, in one transaction, so it never contends with
+  // PocketBase for the file and a failure leaves every table as it was.
+  const repairAdopted = async () => {
+    let sources = null;
+    try {
+      const deps = {
+        ...adoptDeps(),
+        batch: (statements) =>
+          pb.send("/api/tdb/batch", {
+            method: "POST",
+            body: { statements: statements.map((sql) => ({ sql })) },
+            requestKey: null,
+          }),
+      };
+      // The backups are downloaded only if some table is still unchecked.
+      const planned = await pbAdopt.planRepairs(deps, async (table) => {
+        sources ??= await adoptSources.open(pb, clientLogger);
+        return sources.sourceFor(table);
+      });
+      if (!planned.checked.length) return;
+
+      for (const plan of planned.plans) {
+        clientLogger.info(`Adoption repair plan - ${plan.table}: ${pbAdopt.describeRepair(plan)}`);
+      }
+      if (planned.noSource.length) {
+        clientLogger.info(
+          `Adoption repair: no pre-adopt backup has ${planned.noSource.length} table(s), so their ` +
+            `nullability and defaults stay as they are: ${planned.noSource.join(", ")}`
+        );
+      }
+
+      if (planned.plans.length) {
+        const backupName = `pre-repair-${new Date()
+          .toISOString()
+          .replace(/[:.]/g, "-")
+          .toLowerCase()}.zip`;
+        const backup = await pb.backups.create(backupName).then(
+          () => ({ ok: true }),
+          (error) => ({ ok: false, error })
+        );
+        if (!backup.ok) {
+          clientLogger.error(
+            `Refusing to repair adopted tables: the backup failed - ${describeRouteError(backup.error)}`
+          );
+          return;
+        }
+        clientLogger.info(
+          `Backed up to ${backupName} before repairing ${planned.plans.length} table(s)`
+        );
+      }
+
+      await pbAdopt.applyRepairs(deps, planned);
+      clientLogger.info(
+        `Adoption repair: ${planned.plans.length} table(s) repaired, ${planned.checked.length} checked`
+      );
+    } catch (error) {
+      clientLogger.warn(`Could not repair adopted tables: ${describeRouteError(error)}`);
+    } finally {
+      if (sources) sources.close();
+    }
+  };
 
   // Hands raw tables to PocketBase so they appear as editable collections.
   //
