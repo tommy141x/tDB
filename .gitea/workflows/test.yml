@@ -1,0 +1,41 @@
+name: Test
+
+# Runs the same `verify` the t* merge gate runs (secrets, biome, the 20 suites, docs).
+# The suites boot a real PocketBase, so the pinned, checksum-verified runtime is fetched
+# first, as the gate does.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # ubuntu-latest on this forge is Alpine (musl); this glibc image is the one tRadio's
+    # suite already runs setup-bun on.
+    container:
+      image: catthehacker/ubuntu:act-24.04
+    # push and pull_request of one commit start together on the two runners; queue them.
+    concurrency:
+      group: tdb-test-suite
+      cancel-in-progress: false
+    steps:
+      - name: Checkout tDB
+        uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+
+      - name: Set up bun
+        uses: https://github.com/oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Fetch PocketBase runtime
+        run: bun run runtime
+
+      - name: Verify
+        run: bun run verify
