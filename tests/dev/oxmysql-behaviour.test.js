@@ -359,6 +359,86 @@ async function main() {
     });
     ok(foundByColon && foundByColon.phone_number === "5550202", "and so does a :-prefixed key");
 
+    section("a bound number compares with a numeric literal the way MySQL does");
+
+    // The three shapes tCAD's warrants list, roster and catalogue use (2026-12-03).
+    // A number bound as text made `? = 0` compare '0' with 0, which SQLite calls
+    // false and MySQL calls true, so a filter meant to be OFF matched nothing.
+    await call(
+      "update",
+      "CREATE TABLE IF NOT EXISTS warrants (id INT UNSIGNED NOT NULL AUTO_INCREMENT, character_id INT, department_id INT, PRIMARY KEY (id))"
+    );
+    await call(
+      "insert",
+      "INSERT INTO warrants (character_id, department_id) VALUES (?, ?)",
+      [5, 1]
+    );
+    await call(
+      "insert",
+      "INSERT INTO warrants (character_id, department_id) VALUES (?, ?)",
+      [6, 2]
+    );
+
+    const unfiltered = await call(
+      "scalar",
+      "SELECT COUNT(*) FROM warrants WHERE (? = 0 OR character_id = ?)",
+      [0, 0]
+    );
+    ok(
+      Number(unfiltered) === 2,
+      "(? = 0 OR col = ?) with 0 turns the filter off",
+      `got ${unfiltered}`
+    );
+
+    const filtered = await call(
+      "scalar",
+      "SELECT COUNT(*) FROM warrants WHERE (? = 0 OR character_id = ?)",
+      [5, 5]
+    );
+    ok(Number(filtered) === 1, "and with a real id it filters to that id", `got ${filtered}`);
+
+    const nulled = await call(
+      "insert",
+      "INSERT INTO warrants (character_id, department_id) VALUES (?, NULLIF(?, 0))",
+      [7, 0]
+    );
+    const nulledDept = await call(
+      "scalar",
+      "SELECT department_id IS NULL FROM warrants WHERE id = ?",
+      [nulled]
+    );
+    ok(Number(nulledDept) === 1, "NULLIF(?, 0) with 0 stores NULL", `got ${nulledDept}`);
+
+    const kept = await call(
+      "insert",
+      "INSERT INTO warrants (character_id, department_id) VALUES (?, NULLIF(?, 0))",
+      [8, 3]
+    );
+    const keptDept = await call("scalar", "SELECT department_id FROM warrants WHERE id = ?", [
+      kept,
+    ]);
+    ok(Number(keptDept) === 3, "and with 3 stores 3", `got ${keptDept}`);
+
+    // What text binding was there for: numbers against TEXT columns.
+    await call("insert", "INSERT INTO backups (id, phone_number) VALUES (?, ?)", [42, 5550303]);
+    const byNumber = await call("scalar", "SELECT phone_number FROM backups WHERE id = ?", [42]);
+    ok(
+      byNumber === "5550303",
+      "a number still finds a row whose text id is that number",
+      `got ${byNumber}`
+    );
+    const storedId = await call("scalar", "SELECT id FROM backups WHERE phone_number = ?", [
+      "5550303",
+    ]);
+    ok(
+      storedId === "42",
+      "and a whole number written to a text column is stored as '42', not '42.0'",
+      `got ${storedId}`
+    );
+    await call("insert", "INSERT INTO backups (id, phone_number) VALUES (?, ?)", ["frac", 1.5]);
+    const frac = await call("scalar", "SELECT phone_number FROM backups WHERE id = ?", ["frac"]);
+    ok(frac === "1.5", "and a fraction is stored as '1.5'", `got ${frac}`);
+
     section("a parameter-count mismatch is reported, as oxmysql does");
 
     let threw = null;

@@ -192,18 +192,18 @@ module.exports = (function () {
 
   // Positional ? becomes PocketBase's {:pN}, with a params object built from
   // whatever shape the caller supplied.
+  //
   // Scalars go to SQLite as text, and SQLite applies the destination column's
   // affinity to convert them back: '42' bound into an INTEGER column stores the
   // integer 42, and `credit > '0'` compares numerically.
   //
-  // This is what lets PocketBase own a table without breaking its callers.
-  // PocketBase's `id` is always TEXT, and SQLite applies affinity to literals
-  // but NOT to bound parameters, so `WHERE id = ?` with the number 5 silently
-  // matched nothing against an id stored as '5'. Measured: text binding matches
-  // and still uses the primary key index, where a `CAST(id AS INTEGER)` rewrite
-  // both broke id 0 and forced a table scan.
+  // Binding a real number does not work: it crosses the hook as a float64, so
+  // a VARCHAR column stores 5550303 as '5550303.0' and a TEXT id 42 as '42.0',
+  // and `WHERE id = ?` with 42 then misses the PocketBase id '42' (measured
+  // 2026-12-03, oxmysql-behaviour.test.js). PocketBase's `id` is always TEXT.
   //
-  // It also tracks MySQL, which compares '7' = 7 as equal.
+  // Text binding alone broke the compares with no column on either side,
+  // which is what numericPlaceholder() is for.
   function bindValue(value) {
     if (value === undefined || value === null) return null;
 
@@ -271,6 +271,25 @@ module.exports = (function () {
    * passing an empty list is actually after. Deliberate divergence: it can only
    * turn a crash into zero rows, never corrupt anything.
    */
+  /**
+   * The SQL for one bound value: `({:key} + 0)` when the caller passed a number
+   * or a boolean, `{:key}` otherwise.
+   *
+   * A number bound as text compares as text wherever no column is involved:
+   * `? = 0` became '0' = 0, false in SQLite and true in MySQL, so tCAD's
+   * "filter off" warrant and roster queries matched nothing, and
+   * `NULLIF(?, 0)` stored 0 instead of NULL (2026-12-03). `'0' + 0` is the
+   * integer 0, and the expression has NO affinity, so a TEXT column on the
+   * other side still applies its own: `id = ('42' + 0)` compares as '42' and a
+   * VARCHAR stores '42'. Strings are untouched, so a caller passing '7' gets
+   * exactly the binding it always had.
+   */
+  function numericPlaceholder(key, value) {
+    const numeric =
+      typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value));
+    return numeric ? `({:${key}} + 0)` : `{:${key}}`;
+  }
+
   function isBindList(value) {
     if (!Array.isArray(value)) return false;
     return true;
@@ -292,7 +311,7 @@ module.exports = (function () {
           const cells = row.map((cell) => {
             const key = `${name}_${n++}`;
             bound[key] = bindValue(cell);
-            return `{:${key}}`;
+            return numericPlaceholder(key, cell);
           });
           return `(${cells.join(", ")})`;
         })
@@ -303,7 +322,7 @@ module.exports = (function () {
       .map((entry) => {
         const key = `${name}_${n++}`;
         bound[key] = bindValue(entry);
-        return `{:${key}}`;
+        return numericPlaceholder(key, entry);
       })
       .join(", ");
   }
@@ -341,7 +360,7 @@ module.exports = (function () {
 
         bound[name] = bindValue(value);
 
-        out += `{:${name}}`;
+        out += numericPlaceholder(name, value);
         n++;
         continue;
       }

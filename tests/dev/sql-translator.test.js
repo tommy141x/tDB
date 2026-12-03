@@ -1249,7 +1249,7 @@ async function main() {
     { resolveConflictTarget }
   );
   ok(
-    /SET balance = \{:p0\}/.test(financing.sql) && !/vf\.balance/.test(financing.sql),
+    /SET balance = \(\{:p0\} \+ 0\)/.test(financing.sql) && !/vf\.balance/.test(financing.sql),
     "the target's alias is stripped from the assigned columns, as SQLite requires",
     financing.sql
   );
@@ -1257,6 +1257,26 @@ async function main() {
     financing.params.p4 === "5",
     "and the WHERE parameter is still last",
     JSON.stringify(financing.params)
+  );
+
+  // A number or boolean gets a numeric value in SQL, a string does not (2026-12-03).
+  const mixed = translator.translate("SELECT 1 WHERE (? = 0 OR a = ?) AND b = ? AND c = ?", [
+    0,
+    5,
+    "7",
+    true,
+  ]);
+  ok(
+    /\(\{:p0\} \+ 0\) = 0 OR a = \(\{:p1\} \+ 0\)/.test(mixed.sql) &&
+      / b = \{:p2\} /.test(mixed.sql) &&
+      /c = \(\{:p3\} \+ 0\)/.test(mixed.sql),
+    "numbers and booleans are wrapped as ({:pN} + 0), strings are left as {:pN}",
+    mixed.sql
+  );
+  ok(
+    mixed.params.p0 === "0" && mixed.params.p2 === "7" && mixed.params.p3 === "1",
+    "and every value is still bound as text",
+    JSON.stringify(mixed.params)
   );
 
   for (const [sql, supplied, pattern] of [
