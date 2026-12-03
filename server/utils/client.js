@@ -832,7 +832,7 @@
     // main.js:571). Our stop event says "tDB", so without this every consumer
     // kept calling dead function refs after a tDB restart ("Execution of
     // function reference in script host failed") until it was restarted too.
-    emit("onServerResourceStop", "oxmysql");
+    for (const name of Object.keys(aliased)) emit("onServerResourceStop", name);
 
     if (authManager) {
       authManager.stop();
