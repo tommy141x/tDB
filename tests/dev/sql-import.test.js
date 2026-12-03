@@ -770,8 +770,13 @@ ALTER TABLE \`fk_vehicles\` ADD CONSTRAINT \`FK_fkvehicles_fkplayers\`
     console.log("\n=== The resource wires it in");
 
     const clientSource = fs.readFileSync(path.join(ROOT, "server/utils/client.js"), "utf8");
+    // Order, not distance: the old `{0,80}` window broke when c0e4a8d put the adopted-table
+    // repair between the two calls, with the imports still first.
+    const auth = clientSource.slice(clientSource.indexOf("const tryAuthenticate"));
+    const importsAt = auth.indexOf("await runSqlImports();");
+    const readyAt = auth.indexOf("notifyReady();");
     ok(
-      /await runSqlImports\(\);[\s\S]{0,80}notifyReady\(\)/.test(clientSource),
+      importsAt !== -1 && readyAt !== -1 && importsAt < readyAt,
       "imports run before readiness, so consumers cannot race the schema"
     );
     ok(/RegisterCommand\(\s*"tdb"/.test(clientSource), "the tdb console command is registered");
