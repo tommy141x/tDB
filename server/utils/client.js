@@ -610,7 +610,7 @@
       const say = (line) => console.log(`[tDB] ${line}`);
       const USAGE =
         "usage: tdb sql status | import <file> [--force] | tables [match] | " +
-        "query <sql> | plan | adopt";
+        "query <sql> | plan | adopt | selftest";
 
       if (source !== 0) return; // console only, never a player
 
@@ -743,6 +743,11 @@
                 `${entry.columns.length} column(s), ${entry.foreignKeys.length} foreign key(s)`
             );
           }
+          return;
+        }
+
+        if (args[1] === "selftest") {
+          await require("./server/utils/selftest.js").run(oxmysqlAdapter, say);
           return;
         }
 
