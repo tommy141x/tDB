@@ -1,0 +1,23 @@
+name: Gitleaks
+
+on:
+  # main only: a new branch's first push has an all-zero `before`, which the
+  # shared workflow also treats as "scan everything". Branches are covered by
+  # the pull_request scan below, and a merge to main scans before..sha.
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 0"
+
+jobs:
+  scan:
+    uses: TIMMYG-Studios/workflows/.gitea/workflows/gitleaks.yml@main
+    with:
+      # A pull_request event carries no `before`, and the shared workflow scans the
+      # WHOLE history when it is empty: PR #55 failed on 34 findings from May that
+      # its two docs commits never touched. The PR's base sha bounds it to the PR.
+      before: ${{ github.event.pull_request.base.sha || github.event.before }}
+      sha: ${{ github.sha }}
+    secrets: inherit
