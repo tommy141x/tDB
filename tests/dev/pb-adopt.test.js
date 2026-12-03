@@ -597,6 +597,16 @@ async function main() {
       (await pbAdopt.planRepairs(repairDeps, async () => null)).checked.length === 0,
       "and a second boot has nothing left to check"
     );
+    const sent = [];
+    await pbAdopt.planRepairs(
+      { ...repairDeps, exec: (sql, params) => (sent.push(sql), repairDeps.exec(sql, params)) },
+      async () => null
+    );
+    ok(
+      !sent.some((sql) => /ADD COLUMN/i.test(sql)),
+      "nor does it re-add registry columns that exist (each try logged a duplicate-column error)",
+      JSON.stringify(sent)
+    );
 
     section("A dropped table does not leave a dead collection");
 
