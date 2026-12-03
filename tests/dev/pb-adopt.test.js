@@ -245,7 +245,7 @@ async function main() {
     // for the UI write. Both are asserted here, because the whole point is that
     // PocketBase owning the table costs nothing in SQL behaviour.
     await run(
-      "CREATE TABLE IF NOT EXISTS optional_cols (id INT UNSIGNED NOT NULL AUTO_INCREMENT, logo_key VARCHAR(40), `rank` INT, notes LONGTEXT, PRIMARY KEY (id))"
+      "CREATE TABLE IF NOT EXISTS optional_cols (id INT UNSIGNED NOT NULL AUTO_INCREMENT, logo_key VARCHAR(40), `rank` INT, notes LONGTEXT, status VARCHAR(10) NOT NULL DEFAULT 'valid', tier VARCHAR(10) DEFAULT 'basic', PRIMARY KEY (id))"
     );
     await run("INSERT INTO optional_cols (logo_key, `rank`, notes) VALUES (?, ?, ?)", [
       null,
@@ -290,6 +290,21 @@ async function main() {
       (await one("SELECT COUNT(*) FROM optional_cols WHERE logo_key IS NULL")) === 1,
       "the NULL survived the rebuild and IS NULL still matches"
     );
+
+    // PocketBase declares DEFAULT '' on every column it makes, so the source's
+    // own defaults have to be carried over or an omitted column reads back
+    // empty. Measured on tCAD: a vehicle's insurance status, DEFAULT 'valid'.
+    const defaulted = await adapter.handle("insert", [
+      "INSERT INTO optional_cols (notes) VALUES (?)",
+      ["defaults only"],
+    ]);
+    const defaults = await rows("SELECT status, tier FROM optional_cols WHERE id = ?", [defaulted]);
+    ok(
+      defaults.length === 1 && defaults[0].status === "valid" && defaults[0].tier === "basic",
+      "the source's own column defaults survive adoption",
+      JSON.stringify(defaults)
+    );
+    await run("DELETE FROM optional_cols WHERE id = ?", [defaulted]);
 
     // The UI write. PocketBase's record model has no NULL, so this sends "" for
     // logo_key and 0 for rank even though only `notes` was touched.
@@ -416,9 +431,19 @@ async function main() {
       `${ids.length} -> ${afterIds.length}`
     );
     ok(
-      newId !== null && newId !== undefined,
-      "insert still returns something",
+      newId === (await one("SELECT id FROM notes WHERE body = ?", ["fourth"])),
+      "insert returns the new row's id",
       JSON.stringify(newId)
+    );
+    // oxmysql hands an INT id to Lua as a number, so `row.id == someId` breaks
+    // the moment one side is the string "4".
+    ok(
+      typeof (await one("SELECT id FROM notes WHERE body = ?", ["fourth"])) === "number",
+      "an adopted numeric id reads back as a number"
+    );
+    ok(
+      (await one("SELECT body FROM notes WHERE id = ?", [String(newId)])) === "fourth",
+      "and a text-bound id still finds its row"
     );
 
     // Paging by id is the thing a random text id would have broken.
@@ -467,11 +492,110 @@ async function main() {
         "created in the UI",
       "a row created in the UI is visible to SQL"
     );
+    const firstId = await one("SELECT id FROM notes ORDER BY id LIMIT 1");
+    ok(
+      (await pb.collection("notes").getOne(String(firstId), { requestKey: null })).body ===
+        (await one("SELECT body FROM notes WHERE id = ?", [firstId])),
+      "the records API opens a row by its numeric id",
+      String(firstId)
+    );
 
     await pb.collection("notes").delete(madeInUi.id, { requestKey: null });
     ok(
       (await one("SELECT COUNT(*) FROM notes WHERE id = ?", [String(madeInUi.id)])) === 0,
       "and deleting it in the UI removes it"
+    );
+
+    section("A table v1.0 adopted is repaired once, from the pre-adopt backup");
+
+    await run(
+      "CREATE TABLE IF NOT EXISTS legacy_v1 (id INT UNSIGNED NOT NULL AUTO_INCREMENT, status VARCHAR(10) NOT NULL DEFAULT 'valid', note VARCHAR(40), PRIMARY KEY (id))"
+    );
+    await run("INSERT INTO legacy_v1 (status, note) VALUES (?, ?)", ["stolen", null]);
+    await run("INSERT INTO legacy_v1 (status, note) VALUES (?, ?)", ["valid", "kept"]);
+    // What adoptTables takes before it adopts, and what repair reads the source from.
+    await pb.backups.create("pre-adopt-legacy-test.zip", { requestKey: null });
+    await pbAdopt.adopt(
+      deps(),
+      (await pbAdopt.plan(deps())).filter((e) => e.table === "legacy_v1")
+    );
+
+    // Put it back into v1.0's shape: a TEXT id and PocketBase's '' default.
+    const batch = (statements) =>
+      pb.send("/api/tdb/batch", {
+        method: "POST",
+        body: { statements: statements.map((sql) => ({ sql })) },
+        requestKey: null,
+      });
+    const nowShape = await rows(
+      "SELECT name, type, `notnull`, dflt_value, pk FROM pragma_table_info(?)",
+      ["legacy_v1"]
+    );
+    const v1Shape = nowShape.map((c) => (Number(c.pk) === 1 ? { ...c, type: "TEXT" } : c));
+    await batch(
+      pbAdopt.repairStatements(
+        [
+          {
+            table: "legacy_v1",
+            columns: v1Shape,
+            relax: [],
+            defaults: { status: "''" },
+            numericId: false,
+          },
+        ],
+        await rows(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql IS NOT NULL"
+        ),
+        () => []
+      )
+    );
+    await run(`UPDATE ${pbAdopt.REGISTRY} SET repaired = 0 WHERE table_name = ?`, ["legacy_v1"]);
+    ok(
+      typeof (await one("SELECT id FROM legacy_v1 WHERE note = ?", ["kept"])) === "string",
+      "the v1.0 shape reproduces the bug: the id reads back as a string"
+    );
+
+    const adoptSources = require(path.join(ROOT, "server", "utils", "adopt-sources.js"));
+    const sources = await adoptSources.open(pb, quiet);
+    const repairDeps = { ...deps(), batch };
+    const planned = await pbAdopt.planRepairs(repairDeps, (t) => sources.sourceFor(t));
+    sources.close();
+    const legacyPlan = planned.plans.find((p) => p.table === "legacy_v1");
+    ok(
+      planned.checked.length === 1 &&
+        legacyPlan &&
+        legacyPlan.numericId &&
+        legacyPlan.defaults.status === "'valid'",
+      "only the unchecked table is planned, with its id and its source default",
+      JSON.stringify(planned)
+    );
+
+    await pbAdopt.applyRepairs(repairDeps, planned);
+    ok(
+      typeof (await one("SELECT id FROM legacy_v1 WHERE note = ?", ["kept"])) === "number",
+      "after the repair the id is a number"
+    );
+    const repairedId = await adapter.handle("insert", [
+      "INSERT INTO legacy_v1 (note) VALUES (?)",
+      ["new"],
+    ]);
+    ok(
+      (await one("SELECT status FROM legacy_v1 WHERE id = ?", [repairedId])) === "valid",
+      "an omitted status gets the source's default again"
+    );
+    ok(
+      (await one("SELECT COUNT(*) FROM legacy_v1 WHERE note IS NULL")) === 1 &&
+        (await one("SELECT status FROM legacy_v1 WHERE note = ?", ["kept"])) === "valid",
+      "and the existing rows, NULL included, came through"
+    );
+    ok(
+      (await pb.collection("legacy_v1").getOne(String(repairedId), { requestKey: null })).note ===
+        "new",
+      "the records API still opens it"
+    );
+    ok(
+      (await pbAdopt.planRepairs(repairDeps, async () => null)).checked.length === 0,
+      "and a second boot has nothing left to check"
     );
 
     section("A dropped table does not leave a dead collection");

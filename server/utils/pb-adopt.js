@@ -35,7 +35,7 @@
 //   * A collection cannot express a FOREIGN KEY, so each one is re-created as a
 //     trigger. ON DELETE CASCADE and SET NULL fire for deletes made through the
 //     admin UI too.
-module.exports = (function () {
+module.exports = (() => {
   const WORKING_SUFFIX = "__tdb_adopting";
   // The prefix an earlier version of tDB used for its read-only view
   // collections, kept so a database from that version can be tidied up.
@@ -47,6 +47,7 @@ module.exports = (function () {
     id_strategy TEXT NOT NULL,
     adopted_at TEXT NOT NULL,
     source_columns TEXT,
+    repaired INT NOT NULL DEFAULT 0,
     PRIMARY KEY (table_name)
   )`;
 
@@ -54,7 +55,26 @@ module.exports = (function () {
   // without it. SQLite has no ADD COLUMN IF NOT EXISTS, and the error for a
   // duplicate column is not distinguishable from a real failure by anything
   // except its text, so the caller swallows only that one.
-  const REGISTRY_MIGRATIONS = [`ALTER TABLE ${REGISTRY} ADD COLUMN source_columns TEXT`];
+  //
+  // `repaired` marks a table repair() has checked. A row from before it existed
+  // reads 0, which is exactly the set adopted by v1.0 or earlier.
+  const REGISTRY_MIGRATIONS = [
+    `ALTER TABLE ${REGISTRY} ADD COLUMN source_columns TEXT`,
+    `ALTER TABLE ${REGISTRY} ADD COLUMN repaired INT NOT NULL DEFAULT 0`,
+  ];
+
+  async function prepareRegistry(exec, logger) {
+    await exec(REGISTRY_DDL);
+    for (const migration of REGISTRY_MIGRATIONS) {
+      try {
+        await exec(migration);
+      } catch (error) {
+        if (!/duplicate column/i.test(error.message || "")) {
+          logger.warn(`Could not migrate the adoption registry: ${error.message}`);
+        }
+      }
+    }
+  }
 
   // Measured: text -> TEXT, number -> NUMERIC, bool -> BOOLEAN, json -> JSON.
   // Dates stay text because PocketBase's date field is strict ISO-8601 and a
@@ -233,7 +253,7 @@ module.exports = (function () {
    * DDL text, so whatever PocketBase chose for `id` (a TEXT primary key with a
    * random default) is reproduced exactly instead of being re-invented.
    */
-  async function rebuildNullable(deps, working, nullable) {
+  async function rebuildNullable(deps, working, nullable, idStrategy, sourceColumns) {
     const { query } = deps;
     // Raw, NOT translated. The column defaults come straight out of
     // pragma_table_info and are SQLite's own syntax: PocketBase's id default is
@@ -241,7 +261,16 @@ module.exports = (function () {
     // concatenation operator, so putting this through the translator fails with
     // "Expected RParen, got DPipe".
     const exec = deps.rawExec || deps.exec;
-    if (!nullable.length) return;
+    const numericId = idStrategy === "numeric";
+    // PocketBase declares DEFAULT '' or 0 on every column, so a source default
+    // like `status ... DEFAULT 'valid'` is lost unless it is put back here, and
+    // an omitted status then reads back empty. Measured on tCAD's vehicles.
+    const sourceDefault = new Map(
+      (sourceColumns || [])
+        .filter((c) => c.dflt_value !== null && c.dflt_value !== undefined)
+        .map((c) => [String(c.name).toLowerCase(), c.dflt_value])
+    );
+    if (!nullable.length && !numericId && !sourceDefault.size) return;
 
     const shape = await query(
       "SELECT name, type, `notnull`, dflt_value, pk FROM pragma_table_info(?)",
@@ -253,22 +282,30 @@ module.exports = (function () {
 
     const defs = shape.map((col) => {
       const relax = wanted.has(String(col.name).toLowerCase()) && Number(col.pk) === 0;
-      const parts = [quote(col.name), col.type || "TEXT"];
+      const own =
+        Number(col.pk) === 0 ? sourceDefault.get(String(col.name).toLowerCase()) : undefined;
+      // A numeric id is declared NUMERIC rather than PocketBase's TEXT. The
+      // affinity stores "12" as the integer 12, so it reads back as a number the
+      // way oxmysql returns an INT id; with TEXT it came back as the string "12"
+      // and every `row.id == id` in Lua was false. A random id PocketBase makes
+      // stays text, and a text-bound `WHERE id = ?` still matches, because the
+      // column's affinity is applied to the parameter.
+      const type = numericId && Number(col.pk) === 1 ? "NUMERIC" : col.type || "TEXT";
+      const parts = [quote(col.name), type];
 
-      if (!relax) {
-        if (Number(col.notnull) === 1) parts.push("NOT NULL");
-        // The default is dropped for a relaxed column on purpose: it is what
-        // turns an omitted value into '' instead of NULL.
-        if (col.dflt_value !== null && col.dflt_value !== undefined) {
-          // Parenthesised, always. pragma_table_info strips the outer parens
-          // off an expression default, and SQLite will not take the expression
-          // back without them: PocketBase's id default came back as
-          // `'r'||lower(hex(randomblob(7)))` and re-declaring it that way fails
-          // with `near "||": syntax error`. Parens are accepted around a plain
-          // literal and around CURRENT_TIMESTAMP too, both measured, so there
-          // is no case that needs the bare form.
-          parts.push(`DEFAULT (${col.dflt_value})`);
-        }
+      if (!relax && Number(col.notnull) === 1) parts.push("NOT NULL");
+      // PocketBase's own zero default is dropped for a relaxed column on
+      // purpose: it is what turns an omitted value into '' instead of NULL.
+      const dflt = own !== undefined ? own : relax ? null : col.dflt_value;
+      if (dflt !== null && dflt !== undefined) {
+        // Parenthesised, always. pragma_table_info strips the outer parens
+        // off an expression default, and SQLite will not take the expression
+        // back without them: PocketBase's id default came back as
+        // `'r'||lower(hex(randomblob(7)))` and re-declaring it that way fails
+        // with `near "||": syntax error`. Parens are accepted around a plain
+        // literal and around CURRENT_TIMESTAMP too, both measured, so there
+        // is no case that needs the bare form.
+        parts.push(`DEFAULT (${dflt})`);
       }
       if (Number(col.pk) === 1) parts.push("PRIMARY KEY");
       return parts.join(" ");
@@ -354,7 +391,7 @@ module.exports = (function () {
       // made this read the word "notnull" for every column, so nothing ever
       // looked nullable and the check silently did nothing while its tests
       // passed. Same trap as quote() above.
-      "SELECT name, type, pk, `notnull` FROM pragma_table_info(?)",
+      "SELECT name, type, pk, `notnull`, dflt_value FROM pragma_table_info(?)",
       [table]
     );
     // Backticked for the same reason as quote(): these are reserved words and
@@ -585,17 +622,7 @@ module.exports = (function () {
     // EXECUTE or BEGIN in trigger body".
     const deferredRaw = [];
 
-    await exec(REGISTRY_DDL);
-
-    for (const migration of REGISTRY_MIGRATIONS) {
-      try {
-        await exec(migration);
-      } catch (error) {
-        if (!/duplicate column/i.test(error.message || "")) {
-          logger.warn(`Could not migrate the adoption registry: ${error.message}`);
-        }
-      }
-    }
+    await prepareRegistry(exec, logger);
 
     // Every existing trigger comes off first and goes back on at the end.
     // A trigger lives in the schema, not in the table it writes to, so
@@ -645,7 +672,7 @@ module.exports = (function () {
         // the source's nullable columns are nullable again. Done here and not
         // later because there is no data to carry at this point, so there is
         // nothing to lose if it fails.
-        await rebuildNullable(deps, working, nullable);
+        await rebuildNullable(deps, working, nullable, idStrategy, columns);
 
         // Copy. The id is cast to text because PocketBase's is TEXT; a table
         // with no id borrows its rowid, which is what gives every row a key.
@@ -701,7 +728,7 @@ module.exports = (function () {
 
         await exec(
           `INSERT INTO ${quote(REGISTRY)} ` +
-            `(table_name, id_strategy, adopted_at, source_columns) VALUES (?, ?, ?, ?)`,
+            `(table_name, id_strategy, adopted_at, source_columns, repaired) VALUES (?, ?, ?, ?, 1)`,
           [
             table,
             idStrategy,
@@ -792,9 +819,174 @@ module.exports = (function () {
     return parts.length ? parts.join(", ") : "nothing to adopt";
   }
 
+  // ── Repairing tables an older tDB adopted ─────────────────────────────────
+  //
+  // Up to v1.0 a numeric id was TEXT, so Lua got "12" where oxmysql gives 12,
+  // and every column kept PocketBase's '' or 0 default instead of the source's
+  // own. Builds before v1.0 also left every column NOT NULL. repair() brings
+  // such a table to what adopt() makes now, once, before resources connect.
+
+  // A default written back as `DEFAULT (x)` can read back with or without the
+  // parens, so compare without them or a repaired table would be planned again.
+  function bareDefault(dflt) {
+    let d = dflt === undefined ? null : dflt;
+    while (d && /^\(.*\)$/s.test(d)) d = d.slice(1, -1);
+    return d;
+  }
+
+  /**
+   * What one adopted table needs, or null when it is already in shape. Pure.
+   * `columns` and `source` are pragma_table_info rows; `source` is the table as
+   * it was before adoption, or null when no pre-adopt backup has it, in which
+   * case only the id can be put right.
+   */
+  function planRepair({ table, idStrategy, columns, source }) {
+    const byName = new Map((source || []).map((c) => [String(c.name).toLowerCase(), c]));
+    const relax = [];
+    const defaults = {};
+    for (const col of columns) {
+      const was = byName.get(String(col.name).toLowerCase());
+      if (Number(col.pk) !== 0 || !was) continue;
+      const loosen = Number(col.notnull) === 1 && Number(was.notnull) === 0;
+      if (loosen) relax.push(col.name);
+      // As in rebuildNullable: the source's default wins, and a relaxed column
+      // with none gets none, so an omitted value is NULL rather than ''.
+      const want = was.dflt_value ?? (loosen ? null : col.dflt_value);
+      if (bareDefault(want) !== bareDefault(col.dflt_value)) defaults[col.name] = want;
+    }
+    const numericId =
+      idStrategy === "numeric" &&
+      columns.some((c) => Number(c.pk) === 1 && String(c.type).toUpperCase() !== "NUMERIC");
+    if (!relax.length && !Object.keys(defaults).length && !numericId) return null;
+    return { table, columns, relax, defaults, numericId };
+  }
+
+  /**
+   * The statements for a set of plans, to run in ONE transaction. Every trigger
+   * comes off first and goes back on last, for the reason adopt() does it: the
+   * rename reparses the schema and fails on any trigger naming a table that is
+   * momentarily gone. Raw SQLite, not MySQL.
+   */
+  function repairStatements(plans, triggers, indexesOf) {
+    const out = triggers.map((t) => `DROP TRIGGER IF EXISTS ${quote(t.name)}`);
+    for (const { table, columns, relax, defaults, numericId } of plans) {
+      const loose = new Set(relax);
+      const defs = columns.map((col) => {
+        const pk = Number(col.pk) === 1;
+        const parts = [quote(col.name), numericId && pk ? "NUMERIC" : col.type || "TEXT"];
+        if (!loose.has(col.name) && Number(col.notnull) === 1) parts.push("NOT NULL");
+        const dflt = col.name in defaults ? defaults[col.name] : col.dflt_value;
+        // Parenthesised for the reason given in rebuildNullable.
+        if (dflt !== null && dflt !== undefined) parts.push(`DEFAULT (${dflt})`);
+        if (pk) parts.push("PRIMARY KEY");
+        return parts.join(" ");
+      });
+      const names = columns.map((c) => quote(c.name)).join(", ");
+      const working = `${table}__tdb_repair`;
+      // rowid is carried so the copy is the same rows, not renumbered ones.
+      out.push(
+        `CREATE TABLE ${quote(working)} (${defs.join(", ")})`,
+        `INSERT INTO ${quote(working)} (rowid, ${names}) SELECT rowid, ${names} FROM ${quote(table)}`,
+        `DROP TABLE ${quote(table)}`,
+        `ALTER TABLE ${quote(working)} RENAME TO ${quote(table)}`,
+        ...indexesOf(table)
+      );
+    }
+    out.push(...triggers.map((t) => t.sql));
+    // A relaxed column needs the null guard to cover it. The old guard, if any,
+    // named fewer columns, so it is replaced rather than kept by IF NOT EXISTS.
+    for (const { table, columns, relax } of plans) {
+      if (!relax.length) continue;
+      const loose = new Set(relax);
+      const nullable = columns
+        .filter((c) => Number(c.pk) === 0 && (Number(c.notnull) === 0 || loose.has(c.name)))
+        .map((c) => c.name);
+      out.push(`DROP TRIGGER IF EXISTS ${quote(`${table}_tdb_null_guard`)}`);
+      const guard = nullGuardTrigger(table, nullable, columns);
+      if (guard) out.push(guard);
+    }
+    return out;
+  }
+
+  /**
+   * Plan the repair of every adopted table not yet checked. `sourceFor(table)`
+   * returns the pre-adoption pragma rows or null. Read-only.
+   */
+  async function planRepairs(deps, sourceFor) {
+    const { query } = deps;
+    const exists = await query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [
+      REGISTRY,
+    ]);
+    if (!exists.length) return { checked: [], plans: [], noSource: [] };
+    await prepareRegistry(deps.exec, deps.logger);
+
+    const pending = await query(
+      `SELECT table_name, id_strategy FROM ${quote(REGISTRY)} WHERE repaired = 0 ORDER BY table_name`
+    );
+    const checked = [];
+    const plans = [];
+    const noSource = [];
+    for (const row of pending) {
+      const columns = await query(
+        "SELECT name, type, `notnull`, dflt_value, pk FROM pragma_table_info(?)",
+        [row.table_name]
+      );
+      checked.push(row.table_name);
+      if (!columns.length) continue;
+      const source = await sourceFor(row.table_name);
+      if (!source) noSource.push(row.table_name);
+      const planned = planRepair({
+        table: row.table_name,
+        idStrategy: row.id_strategy,
+        columns,
+        source,
+      });
+      if (planned) plans.push(planned);
+    }
+    return { checked, plans, noSource };
+  }
+
+  /** Apply planRepairs' result in one transaction through `deps.batch`, then mark it checked. */
+  async function applyRepairs(deps, { checked, plans }) {
+    const { query, exec } = deps;
+    if (plans.length) {
+      const triggers = await query(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql IS NOT NULL"
+      );
+      const indexes = new Map();
+      for (const { table } of plans) {
+        const rows = await query(
+          "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL",
+          [table]
+        );
+        indexes.set(
+          table,
+          rows.map((r) => r.sql)
+        );
+      }
+      await deps.batch(repairStatements(plans, triggers, (t) => indexes.get(t) || []));
+    }
+    for (const table of checked) {
+      await exec(`UPDATE ${quote(REGISTRY)} SET repaired = 1 WHERE table_name = ?`, [table]);
+    }
+  }
+
+  function describeRepair(plan) {
+    return [
+      ...plan.relax.map((c) => `${c} nullable`),
+      ...Object.entries(plan.defaults).map(([c, d]) => `${c} default ${d ?? "none"}`),
+      ...(plan.numericId ? ["id NUMERIC"] : []),
+    ].join(", ");
+  }
+
   return {
     plan,
     adopt,
+    planRepair,
+    repairStatements,
+    planRepairs,
+    applyRepairs,
+    describeRepair,
     prune,
     pruneLegacyViews,
     describe,
@@ -802,6 +994,7 @@ module.exports = (function () {
     idStrategyFor,
     isAdoptable,
     cascadeTriggers,
+    nullGuardTrigger,
     workingName,
     REGISTRY,
   };
