@@ -506,6 +506,53 @@ async function main() {
       "and deleting it in the UI removes it"
     );
 
+    // The id CI run 60 drew at random: r and a hex digit, which the loose
+    // trigger renumbered behind the records API.
+    const hexish = await pb
+      .collection("notes")
+      .create(
+        { id: "rddifc50vhc69iv", owner: "666", body: "hex-looking id", score: 1 },
+        { requestKey: null }
+      );
+    ok(
+      (await one("SELECT body FROM notes WHERE id = ?", ["rddifc50vhc69iv"])) === "hex-looking id",
+      "a UI id that starts with r and a hex digit keeps its id",
+      String(hexish.id)
+    );
+    await pb.collection("notes").delete(hexish.id, { requestKey: null });
+
+    const triggerBatch = (statements) =>
+      pb.send("/api/tdb/batch", {
+        method: "POST",
+        body: { statements: statements.map((sql) => ({ sql })) },
+        requestKey: null,
+      });
+    await triggerBatch([
+      'DROP TRIGGER IF EXISTS "notes_tdb_numeric_id"',
+      'CREATE TRIGGER "notes_tdb_numeric_id" AFTER INSERT ON "notes" FOR EACH ROW WHEN NEW.id GLOB \'r[0-9a-f]*\' BEGIN ' +
+        'UPDATE "notes" SET id = CAST((SELECT IFNULL(MAX(CAST(id AS INTEGER)), 0) + 1 FROM "notes" WHERE id GLOB \'[0-9]*\') AS TEXT) WHERE rowid = NEW.rowid; END',
+    ]);
+    const upgradeDeps = { ...deps(), batch: triggerBatch };
+    const upgraded = await pbAdopt.upgradeNumericIdTriggers(upgradeDeps);
+    ok(
+      upgraded.length === 1 && upgraded[0] === "notes",
+      "an install with the loose trigger gets the narrow one at boot",
+      upgraded.join(",")
+    );
+    ok(
+      (await pbAdopt.upgradeNumericIdTriggers(upgradeDeps)).length === 0,
+      "and the next boot leaves it alone"
+    );
+    await run("INSERT INTO notes (owner, body, score) VALUES (?, ?, ?)", [
+      "666",
+      "after upgrade",
+      2,
+    ]);
+    ok(
+      /^[0-9]+$/.test(String(await one("SELECT id FROM notes WHERE body = ?", ["after upgrade"]))),
+      "and a SQL insert still gets a numeric id through it"
+    );
+
     section("A table v1.0 adopted is repaired once, from the pre-adopt backup");
 
     await run(

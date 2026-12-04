@@ -380,6 +380,13 @@
             requestKey: null,
           }),
       };
+      const upgraded = await pbAdopt.upgradeNumericIdTriggers(deps);
+      if (upgraded.length) {
+        clientLogger.info(
+          `Numeric id trigger narrowed so admin UI rows keep their id: ${upgraded.join(", ")}`
+        );
+      }
+
       // The backups are downloaded only if some table is still unchecked.
       const planned = await pbAdopt.planRepairs(deps, async (table) => {
         sources ??= await adoptSources.open(pb, clientLogger);

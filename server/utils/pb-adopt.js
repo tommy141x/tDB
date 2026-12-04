@@ -179,11 +179,20 @@ module.exports = (() => {
   // An AFTER INSERT trigger rather than an INSERT rewrite because it is then
   // transparent to every shape: a bare VALUES list, a multi-row VALUES, an
   // INSERT ... SELECT. An explicitly supplied numeric id is left alone.
+  //
+  // It matches the column default's exact shape, 'r' and 14 hex digits. The
+  // records API makes its own ids, 15 of [a-z0-9], and the old 'r[0-9a-f]*'
+  // caught any of those starting with r and a hex digit (about 1 in 80): the
+  // row was renumbered under the admin UI, which was left holding an id that
+  // no longer existed (tDB CI run 60, id rddifc50vhc69iv).
+  const SQL_DEFAULT_ID_GLOB = `r${"[0-9a-f]".repeat(14)}`;
+  const LOOSE_ID_GLOB = "GLOB 'r[0-9a-f]*'";
+
   function numericIdTrigger(table) {
     return (
       `CREATE TRIGGER IF NOT EXISTS ${quote(`${table}_tdb_numeric_id`)} ` +
       `AFTER INSERT ON ${quote(table)} FOR EACH ROW ` +
-      `WHEN NEW.id GLOB 'r[0-9a-f]*' BEGIN ` +
+      `WHEN NEW.id GLOB '${SQL_DEFAULT_ID_GLOB}' BEGIN ` +
       `UPDATE ${quote(table)} SET id = CAST((SELECT IFNULL(MAX(CAST(id AS INTEGER)), 0) + 1 ` +
       `FROM ${quote(table)} WHERE id GLOB '[0-9]*') AS TEXT) WHERE rowid = NEW.rowid; END`
     );
@@ -973,6 +982,27 @@ module.exports = (() => {
     }
   }
 
+  /**
+   * Replace numeric-id triggers made with the loose pattern, in one transaction
+   * through `deps.batch` so a table is never left without one. A steady-state
+   * boot is one sqlite_master read. Returns the tables upgraded.
+   */
+  async function upgradeNumericIdTriggers(deps) {
+    const rows = await deps.query(
+      "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE ?",
+      ["%_tdb_numeric_id"]
+    );
+    const loose = rows.filter((r) => String(r.sql || "").includes(LOOSE_ID_GLOB));
+    if (!loose.length) return [];
+    await deps.batch(
+      loose.flatMap((r) => [
+        `DROP TRIGGER IF EXISTS ${quote(r.name)}`,
+        numericIdTrigger(r.tbl_name),
+      ])
+    );
+    return loose.map((r) => r.tbl_name);
+  }
+
   function describeRepair(plan) {
     return [
       ...plan.relax.map((c) => `${c} nullable`),
@@ -988,6 +1018,7 @@ module.exports = (() => {
     repairStatements,
     planRepairs,
     applyRepairs,
+    upgradeNumericIdTriggers,
     describeRepair,
     prune,
     pruneLegacyViews,
