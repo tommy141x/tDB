@@ -39,6 +39,15 @@ Config = {}
 -- and the database itself is unaffected. Default: true
 Config.ExposeAdmin = true
 
+-- Who the admin panel answers to while ExposeAdmin is true.
+--   "public"  anyone who can reach your server, signed in with Config.Superuser
+--   "local"   only this machine and its private network (LAN, an SSH tunnel);
+--             everyone else gets 403 on the panel, the superuser login and
+--             every superuser API. Server resources are unaffected.
+-- A reverse proxy on this machine that adds no Cf-Connecting-IP, Forwarded or
+-- Via header makes outside visitors look local. Default: "public"
+Config.AdminAccess = "public"
+
 -- List the admin panel in tLib's hub index. Cosmetic ONLY: the mount still
 -- answers to anyone who requests it while ExposeAdmin is true. For genuine
 -- unreachability use ExposeAdmin = false. Default: true

@@ -65,6 +65,12 @@ module.exports = (function () {
       // password. `false` keeps the database reachable only from the machine.
       ExposeAdmin: true,
 
+      // Who the published admin UI answers to. "local" refuses it, and every
+      // superuser request, unless it comes from this machine or its private
+      // network; enforced inside PocketBase by pb_hooks/admin-access.js.
+      // "public" because that is what every install so far has been doing.
+      AdminAccess: "public",
+
       // Whether the mount appears in tLib's hub index. Not a security control -
       // an unlisted mount still answers.
       ShowInHub: true,
@@ -167,6 +173,7 @@ module.exports = (function () {
     // would report every block in the file as a stray key.
     root: [
       "ExposeAdmin",
+      "AdminAccess",
       "ShowInHub",
       "Debug",
       "AutoUpdate",
@@ -432,6 +439,11 @@ module.exports = (function () {
           this.config,
           "ExposeAdmin",
           this.read(whole, "Config\\.ExposeAdmin", "bool", "Config.ExposeAdmin"),
+        );
+        set(
+          this.config,
+          "AdminAccess",
+          this.read(whole, "Config\\.AdminAccess", ["public", "local"], "Config.AdminAccess"),
         );
         set(
           this.config,

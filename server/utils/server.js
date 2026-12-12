@@ -373,8 +373,15 @@ function displayStartupStatus() {
 
   // Only advertise an Admin URL someone can actually open. Headless, publicUrl
   // is the loopback address, true only from a shell on the server.
-  if (startupStatus.isRemoteMode || startupStatus.mounted) {
+  if (startupStatus.isRemoteMode) {
     row("Admin", `${startupStatus.publicUrl}/_/`);
+  } else if (startupStatus.mounted) {
+    row(
+      "Admin",
+      config.AdminAccess === "local"
+        ? `${startupStatus.publicUrl}/_/ (this machine and private network only)`
+        : `${startupStatus.publicUrl}/_/`
+    );
   } else if (!startupStatus.exposeAdmin) {
     row("Admin", "not published (ExposeAdmin = false)", GREY);
   }
@@ -1610,6 +1617,19 @@ async function startPocketBase() {
   await applyPendingMigrations();
 
   await performStartupBackup();
+
+  // pb_hooks/admin-access.js reads this. A file because tLib's spawn gate takes
+  // no environment and no extra arguments, and the hook treats a missing file
+  // as "local", so a failed write here shuts the panel rather than opening it.
+  const accessFile = path.resolve(resourcePath, config.Advanced.DataDir, "tdb-admin-access");
+  try {
+    fs.mkdirSync(path.dirname(accessFile), { recursive: true });
+    fs.writeFileSync(accessFile, `${config.AdminAccess}\n`, "utf8");
+  } catch (err) {
+    startupStatus.warnings.push(
+      `Could not write ${accessFile} (${err.message}): the admin UI will answer locally only`
+    );
+  }
 
   // --migrationsDir is passed explicitly: without it PocketBase derives
   // `<dataDir>/../pb_migrations`, which makes Config.Migrations.Dir do nothing
