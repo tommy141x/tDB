@@ -211,7 +211,7 @@ Config.Advanced = {
 ## Who can open the admin UI
 
 ```lua title="config.lua"
-Config.AdminAccess = "local"   -- default since 1.1
+Config.AdminAccess = "local"   -- default
 ```
 
 With `"local"`, the admin UI, the superuser login and every request made with a superuser
@@ -239,7 +239,7 @@ Config.AdminAccess = "public"
 
 Anyone who finds your server can then try passwords on the superuser login, so set a long
 random password first (`Config.Superuser.Password` in `config.local.lua`, or the
-`tdb_superuser_password` convar) and keep it out of screenshots. tDB 1.0 behaved this way.
+`tdb_superuser_password` convar) and keep it out of screenshots. Downloads from before 12 December 2026 behaved this way.
 
 <Callout type="warning" title="Reverse proxies">
   A request through Cloudflare (`Cf-Connecting-IP`) or a proxy that adds `Forwarded` or `Via` is

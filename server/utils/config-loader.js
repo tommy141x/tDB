@@ -68,7 +68,7 @@ module.exports = (function () {
       // Who the published admin UI answers to. "local" refuses it, and every
       // superuser request, unless it comes from this machine or its private
       // network; enforced inside PocketBase by pb_hooks/admin-access.js.
-      // "local" since 1.1: with "public" the superuser login sat on the FiveM
+      // "local" since 2026-12-12: with "public" the superuser login sat on the FiveM
       // port of every install, open to password guessing from anywhere.
       AdminAccess: "local",
 
