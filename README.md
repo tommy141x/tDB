@@ -31,8 +31,10 @@ on that run only.
 
 The admin UI comes up with it, on your FiveM server port — 30120 on a default
 install — at `http://<your server>:<server port>/tDB/`. Nothing to open, forward or configure, and
-the path is case-insensitive. PocketBase's own port is internal; never forward
-it. `Config.ExposeAdmin = false` keeps the database headless instead.
+the path is case-insensitive. By default it only answers to the server itself and
+its private network: tunnel in over SSH, or set `Config.AdminAccess = "public"`
+with a strong superuser password on a host without SSH. PocketBase's own port is
+internal; never forward it. `Config.ExposeAdmin = false` keeps the database headless instead.
 
 PocketBase realtime subscriptions are server-sent events and do not travel over
 that port, though the admin UI and the REST API do. For realtime, or a custom

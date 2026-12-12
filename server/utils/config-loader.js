@@ -68,8 +68,9 @@ module.exports = (function () {
       // Who the published admin UI answers to. "local" refuses it, and every
       // superuser request, unless it comes from this machine or its private
       // network; enforced inside PocketBase by pb_hooks/admin-access.js.
-      // "public" because that is what every install so far has been doing.
-      AdminAccess: "public",
+      // "local" since 1.1: with "public" the superuser login sat on the FiveM
+      // port of every install, open to password guessing from anywhere.
+      AdminAccess: "local",
 
       // Whether the mount appears in tLib's hub index. Not a security control -
       // an unlisted mount still answers.

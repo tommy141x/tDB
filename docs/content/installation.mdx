@@ -56,7 +56,8 @@ says **Waiting for tLib's HTTP listener**, that is not an error — see
 ## The admin panel in a browser
 
 **Already working, with nothing to configure.** The panel is served on the FiveM server
-port — the one your players connect through:
+port — the one your players connect through — and by default it only answers to the server
+itself and its private network:
 
 ```txt
 http://<your server>:<server port>/tDB/
@@ -67,7 +68,10 @@ prints the address in its startup box. The path is case-insensitive, so `/tdb/` 
 too, and tLib's hub at `/tLib/` links it. PocketBase's own port is internal and is
 never the one to forward.
 
-`Config.ExposeAdmin = false` keeps the database headless instead. The database itself works
+From anywhere else you get a 403 until you tunnel in over SSH or set
+`Config.AdminAccess = "public"`. [Who can open the admin UI](/docs/tDB/configuration#who-can-open-the-admin-ui)
+covers both, including hosted panels with no SSH. `Config.ExposeAdmin = false` keeps the
+database headless instead. The database itself works
 either way — queries, migrations and every export run over the server, with no port involved.
 
 ### One thing this door cannot do

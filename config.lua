@@ -44,9 +44,11 @@ Config.ExposeAdmin = true
 --   "local"   only this machine and its private network (LAN, an SSH tunnel);
 --             everyone else gets 403 on the panel, the superuser login and
 --             every superuser API. Server resources are unaffected.
+-- On a hosted panel with no SSH, "public" is the only way to reach the panel:
+-- set a long random Config.Superuser password first.
 -- A reverse proxy on this machine that adds no Cf-Connecting-IP, Forwarded or
--- Via header makes outside visitors look local. Default: "public"
-Config.AdminAccess = "public"
+-- Via header makes outside visitors look local. Default: "local"
+Config.AdminAccess = "local"
 
 -- List the admin panel in tLib's hub index. Cosmetic ONLY: the mount still
 -- answers to anyone who requests it while ExposeAdmin is true. For genuine
