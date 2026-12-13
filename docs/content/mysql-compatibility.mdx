@@ -19,7 +19,7 @@ translate raises an error naming the construct.
 | `ON UPDATE CURRENT_TIMESTAMP` | a trigger |
 | `DELETE ... LIMIT`, `LIMIT offset, count` | SQLite's forms |
 | backticks, `IF()`, `IFNULL()`, `CONCAT()`, `NOW()`, `UNIX_TIMESTAMP()` | SQLite equivalents |
-| `MATCH (a, b) AGAINST (? IN BOOLEAN MODE)` | a substring search — see [the approximation](#full-text-search-is-approximated) |
+| `MATCH (a, b) AGAINST (? IN BOOLEAN MODE)` | a substring search (see [the approximation](#full-text-search-is-approximated)) |
 | `ALTER TABLE … MODIFY`/`CHANGE COLUMN`, `ADD FOREIGN KEY` | the table is rebuilt |
 | `SET @v := (SELECT IF(…))` + `PREPARE`/`EXECUTE` | the condition is evaluated and the chosen branch runs |
 | `CREATE PROCEDURE … IF NOT EXISTS … END IF` + `CALL` | the same |
@@ -37,7 +37,7 @@ translate raises an error naming the construct.
 
 ## Full-text search is approximated
 
-`MATCH … AGAINST` becomes a substring search across the same columns —
+`MATCH … AGAINST` becomes a substring search across the same columns:
 `a LIKE '%'||?||'%' OR b LIKE …`. This is an approximation, not an equivalence:
 
 - **No relevance ranking.** A `MATCH` with no `ORDER BY` of its own comes back in an

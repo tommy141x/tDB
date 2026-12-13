@@ -21,12 +21,12 @@ published: true
 
 ## No such export when calling exports.tDB
 
-The calling resource started *before* tDB, not the database being slow — a call made before
+The calling resource started *before* tDB, not the database being slow. A call made before
 the database is up parks until it answers.
 
 1. Check `ensure tDB` sits above the calling resource in `server.cfg`. This is almost always
    it.
-2. Confirm tDB started — a config error stops the resource and the startup box says so.
+2. Confirm tDB started: a config error stops the resource and the startup box says so.
 3. If the resource must start first, wrap the call in `exports.tDB:onReady(function() end)`.
 
 ## Only superusers can perform this action, repeating
@@ -58,7 +58,7 @@ it to [raw SQL](/docs/tDB/api-reference#raw-sql) and write SQLite directly.
 
 ## The admin UI is not reachable from outside
 
-1. **Try the FiveM server port first** — 30120 on a default install:
+1. **Try the FiveM server port first**, 30120 on a default install:
    `http://<your server>:<server port>/tDB/`. Nothing has to be opened for that address, so it
    rules out every firewall and NAT question in one step.
 2. Confirm `Config.ExposeAdmin = true`.
@@ -68,7 +68,7 @@ it to [raw SQL](/docs/tDB/api-reference#raw-sql) and write SQLite directly.
    [who can open the admin UI](/docs/tDB/configuration#who-can-open-the-admin-ui).
 4. Confirm tLib is running, and that `tlib_http_ingress` has not been set to `false`.
 5. **Only if you opted into tLib's own listener** is there a port to open: `tlib_http_port`,
-   default 7777, in the host firewall and forwarded in NAT — see
+   default 7777, in the host firewall and forwarded in NAT; see
    [tLib's advanced listener guide](https://timmygstudios.com/docs/tLib/installation#advanced-tlibs-own-listener).
    Test from outside the network; a probe from the server itself can pass on a port the
    internet cannot reach. Confirm the port you forwarded is tLib's, not PocketBase's
@@ -77,18 +77,18 @@ it to [raw SQL](/docs/tDB/api-reference#raw-sql) and write SQLite directly.
 ## The startup box says Waiting for tLib's HTTP listener
 
 Not an error: tLib's router is not up yet. The admin URL appears as soon as tLib reports
-ready. If it never clears, tLib is failing to bind — check tLib's log and whether its port
+ready. If it never clears, tLib is failing to bind. Check tLib's log and whether its port
 is taken.
 
 ## The startup box tells me to update tLib
 
 tLib did not report HTTP readiness, so no admin URL is published. Install tLib 1.0 or
 newer, start it before tDB, and read tLib's startup output for the listener error. The
-database is unaffected — only the admin UI is.
+database is unaffected; only the admin UI is.
 
 ## A script says a table does not exist
 
-Its schema was never imported; tDB starts empty. Put the dump in `tDB/sql/` and restart —
+Its schema was never imported; tDB starts empty. Put the dump in `tDB/sql/` and restart;
 see [Importing `.sql` files](/docs/tDB/sql-imports). Then check `tdb sql status`: a `FAILED`
 row names the statement that stopped it, and a `PARTIAL` row means the schema is there but
 some triggers were skipped.

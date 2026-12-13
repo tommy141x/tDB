@@ -17,7 +17,7 @@ is safe to commit and safe to paste. Three places supply a real value, first one
 | --- | --- | --- |
 | 1 | a server convar | `set tdb_superuser_password "…"` in `server.cfg` |
 | 2 | `config.local.lua` | editing that file; it is gitignored and never packaged |
-| 3 | `config.lua` | nothing — it ships blank and stays blank |
+| 3 | `config.lua` | nothing; it ships blank and stays blank |
 
 The convar name is `tdb_`, then the option's path with dots as underscores, lowercased:
 `Config.Superuser.Password` is `tdb_superuser_password`, `Config.Advanced.S3.SecretKey` is
@@ -50,8 +50,8 @@ Config.Superuser = {
 ### The admin UI
 
 On by default, and there is nothing to open or configure. It is at
-`http://<your server>:<server port>/tDB/` — your FiveM server port, the one players already
-connect through, 30120 on a default install — and the path is case-insensitive. Sign in with `Config.Superuser`.
+`http://<your server>:<server port>/tDB/` (your FiveM server port, the one players already
+connect through, 30120 on a default install), and the path is case-insensitive. Sign in with `Config.Superuser`.
 Out of the box it only answers to the server itself and its private network; see
 [who can open the admin UI](#who-can-open-the-admin-ui). For a headless database, set
 `Config.ExposeAdmin = false`.
@@ -60,8 +60,8 @@ PocketBase's own port is internal: never open or forward it.
 
 tLib's own listener is an optional second door, serving the panel at the same path on port
 `7777`. Take it if you need PocketBase's realtime subscriptions, which are server-sent events
-and cannot travel over the FiveM server port, or a custom domain. Its settings —
-`tlib_http_port` and `tlib_http_public_url` — are in
+and cannot travel over the FiveM server port, or a custom domain. Its settings,
+`tlib_http_port` and `tlib_http_public_url`, are in
 [tLib's convar reference](https://timmygstudios.com/docs/tLib/convars#http-router), and the
 procedure is [tLib's advanced listener guide](https://timmygstudios.com/docs/tLib/installation#advanced-tlibs-own-listener).
 

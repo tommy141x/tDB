@@ -218,7 +218,7 @@ first.
 ## Raw SQL
 
 The same database the oxmysql exports use, with `{:name}` placeholders and no MySQL
-translation — write SQLite here. All async.
+translation, so write SQLite here. All async.
 
 | Export | Parameters | Returns |
 | --- | --- | --- |
@@ -269,7 +269,7 @@ All async. Every one takes the auth collection name first.
 | `getFileToken` | `options?` | token string | yes |
 | `sendEmail` | `to` (string or array), `subject`, `html`, `text?` | true | yes |
 
-`sendEmail` needs mail configured in the admin UI — see [Mail](/docs/tDB/configuration#mail).
+`sendEmail` needs mail configured in the admin UI; see [Mail](/docs/tDB/configuration#mail).
 
 ## Commands
 

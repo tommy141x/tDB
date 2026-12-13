@@ -27,7 +27,7 @@ another.
   is applied, and it is retried on the next restart.
 - **A file edited after it ran is reported, not re-run.**
 - **A trigger tDB cannot translate is skipped, not fatal.** The file still applies and the
-  status becomes `PARTIAL` — see [Skipped triggers](#skipped-triggers).
+  status becomes `PARTIAL` (see [Skipped triggers](#skipped-triggers)).
 - **mysqldump session noise is ignored:** `SET NAMES`, `LOCK TABLES`,
   `/*!40000 ALTER TABLE ... DISABLE KEYS */`, `START TRANSACTION` and friends.
 

@@ -28,7 +28,7 @@ local row = exports.oxmysql:single_async('SELECT * FROM players WHERE citizenid 
 
 ## What it is not
 
-- **Not a MySQL server.** SQL is translated to SQLite, and a few constructs are refused —
+- **Not a MySQL server.** SQL is translated to SQLite, and a few constructs are refused;
   see [MySQL compatibility](/docs/tDB/mysql-compatibility).
 - **Not a drop-in for a database you already have data in.** tDB starts empty; moving an
   existing MySQL database across is a migration, not a swap.
